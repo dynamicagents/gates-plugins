@@ -1,2 +1,91 @@
-# gates-plugins
-Optional, composable capabilities for a Dynamic Agents gate.
+# @dynamicagents/gates-plugins
+
+Channel plugins for a Dynamic Agents gatekeeper built on
+`@dynamicagents/gates-core`. Each channel is its own subpath, so a gate's bundle
+holds only the channel it imports. There is no root export.
+
+| subpath   | channel |
+| --------- | ------- |
+| `./slack` | Slack   |
+
+`@dynamicagents/gates-core` is a peer dependency: the deploying gatekeeper
+installs it once, and every channel shares that copy.
+
+```bash
+npm install @dynamicagents/gates-core @dynamicagents/gates-plugins
+```
+
+## Slack
+
+`createSlackGate` installs gates-core with the Slack adapter and returns the
+Worker's handlers. Call it once, at the top level of the Worker's entry module,
+so Workflow and Durable Object isolates that load the same module install it
+too:
+
+```ts
+import { createSlackGate } from "@dynamicagents/gates-plugins/slack";
+import { builtins } from "./builtins"; // optional: your built-in agents
+
+const gate = createSlackGate<Env>({
+  options: {
+    hitlTtlSeconds: 7 * 24 * 60 * 60,
+    defaultTaskDeadlineSeconds: 60 * 60,
+    taskRetentionSeconds: 30 * 24 * 60 * 60
+  },
+  builtins
+});
+
+// The runtime resolves each Workflow's `class_name` from the entry module's
+// exports. Re-export the classes by name so `wrangler types` can name each
+// Workflow's payload in `Env`.
+export { MaintenanceWorkflow } from "@dynamicagents/gates-core/worker";
+export {
+  CancelWorkflow,
+  LifecycleWorkflow,
+  MessageWorkflow,
+  ReactionWorkflow,
+  ReconcileWorkflow
+} from "@dynamicagents/gates-plugins/slack";
+
+export default {
+  fetch: gate.fetch,
+  scheduled: gate.scheduled
+} satisfies ExportedHandler<Env>;
+```
+
+- `gate.fetch` serves core's routes (the public JWKS, the agents' push callback,
+  the built-ins' own routes), then Slack's `POST /slack/events` and
+  `POST /slack/interactivity`, then 404. `gate.handle` is the same without the
+  404, for an entry module with routes of its own.
+- `gate.scheduled` starts Slack's `ReconcileWorkflow`, then core's
+  `MaintenanceWorkflow`. A failure of one is logged and does not stop the other.
+- The bindings the channel reads are `SlackEnv`
+  ([`src/slack/env.ts`](src/slack/env.ts)): the bot token, the signing secret
+  and the Workflow bindings, on top of core's `GateEnv`. The deploying Worker's
+  generated `Env` satisfies it under the same names.
+
+**Built-in agents are supplied by the deploying gatekeeper.** This package never
+imports `@dynamicagents/core`, so it cannot host agents. A gatekeeper that has
+some passes a `ChannelBuiltins` (from `@dynamicagents/gates-core`) as
+`builtins`: their names, the identity each is called as in a channel, their
+endpoint and in-process transport, the key their callbacks are signed with,
+and their own routes. Without `builtins`, a registry row of kind `local` is
+refused at dispatch. slack-gate's builtins module is a working example.
+
+`./slack` also exports what a gatekeeper's own code reads of the Slack side:
+`slackChannel`, the directory schema and models, the Slack text helpers, and
+the prompt renderers. [`src/slack/index.ts`](src/slack/index.ts) is the list.
+
+## Working on this package
+
+```bash
+npm install
+npm run check   # peer ranges, comment paths, types, prettier, eslint, tsc, build, verify:exports
+npm test        # vitest, inside real workerd
+```
+
+[`AGENTS.md`](AGENTS.md) has the rules for changing it.
+
+## License
+
+Apache-2.0
